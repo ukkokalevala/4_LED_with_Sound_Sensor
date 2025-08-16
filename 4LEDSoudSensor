@@ -1,0 +1,77 @@
+// WeMos D1 mini (ESP8266) — 4-LED sound-reactive show
+// LEDs: D1 (red), D2 (green), D3 (yellow), D4 (blue) — or any colors you like
+// Mic/knock/sound sensor OUT -> A0
+
+#define LED1 D1
+#define LED2 D2
+#define LED3 D3
+#define LED4 D4
+
+const int leds[] = { LED1, LED2, LED3, LED4 };
+const int LED_COUNT = 4;
+
+// ---- Tuning knobs ----
+float baseline_alpha = 0.002f;  // how fast the baseline (noise floor) adapts (smaller = slower)
+float env_alpha      = 0.15f;   // smoothing for amplitude envelope (0..1)
+int   min_active     = 20;      // ignore tiny signals below this
+int   max_active     = 700;     // typical loud range end (adjust to taste)
+int   beat_thresh    = 120;     // spike needed to trigger sparkle
+int   sparkle_ms     = 60;      // sparkle duration
+
+// ---- Internals ----
+float baseline = 400;     // starting guess; will adapt
+float env = 0;            // smoothed amplitude
+int   last_env = 0;
+unsigned long sparkle_until = 0;
+
+void setup() {
+  for (int i = 0; i < LED_COUNT; i++) {
+    pinMode(leds[i], OUTPUT);
+    analogWrite(leds[i], 0); // start off
+  }
+}
+
+void loop() {
+  // Read mic
+  int raw = analogRead(A0); // 0..1023 on ESP8266
+  // Update baseline (slowly, and only when quieter than envelope to avoid chasing peaks)
+  baseline = (1.0f - baseline_alpha) * baseline + baseline_alpha * raw;
+
+  // Amplitude above baseline
+  int amp = raw - (int)baseline;
+  if (amp < 0) amp = 0;
+
+  // Smooth envelope
+  env = (1.0f - env_alpha) * env + env_alpha * amp;
+  int env_i = (int)env;
+
+  // Beat detection (sudden rise)
+  int delta = env_i - last_env;
+  if (delta > beat_thresh) {
+    sparkle_until = millis() + sparkle_ms;
+  }
+  last_env = env_i;
+
+  // Map envelope to how many LEDs should be ON (0..4)
+  int level = map(constrain(env_i, min_active, max_active), min_active, max_active, 0, LED_COUNT);
+  if (level < 0) level = 0;
+  if (level > LED_COUNT) level = LED_COUNT;
+
+  // Base brightness from envelope (PWM 0..1023 on ESP8266)
+  int baseBright = map(constrain(env_i, min_active, max_active), min_active, max_active, 120, 1023);
+  if (level == 0) baseBright = 0;
+
+  // Sparkle override (briefly max a random LED on beat)
+  bool doSparkle = millis() < sparkle_until;
+
+  // Drive LEDs
+  for (int i = 0; i < LED_COUNT; i++) {
+    int b = 0;
+    if (i < level) b = baseBright;
+    if (doSparkle && random(0, LED_COUNT) == i) b = 1023; // one LED pops
+
+    analogWrite(leds[i], b);
+  }
+
+  delay(12); // small update step; lower = more responsive
+}
